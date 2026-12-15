@@ -78,7 +78,7 @@
     async function fetchDirectFromCloud() {
         const dataRes = await fetch(WORKER_API + "?t=" + Date.now());
         const dataJson = await dataRes.json();
-        if (dataJson.error) throw new Error(dataJson.error);
+        if (dataJson.error) throw new Error(dataJson.error + " (" + (dataJson.status || "") + ")");
         const records = findRecords(dataJson);
         if (!records.length) throw new Error("No records");
 
@@ -93,28 +93,34 @@
             }
             if (!lat || !lng) return;
 
+            let rawTs = Number(rec.gpsTime || rec.createdOn || 0);
             let timeStr = String(rec.gpsTime || rec.createdOn || "");
-            if (!isNaN(timeStr) && Number(timeStr) > 1000000000000) {
-                let d = new Date(Number(timeStr));
+            if (!isNaN(rawTs) && rawTs > 1000000000000) {
+                let d = new Date(rawTs);
                 timeStr = d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' });
             }
             let packet = String(rec.packetType || rec.frameStatus || "Normal");
 
             if (!parsed[veh]) parsed[veh] = [];
-            parsed[veh].push({ lat, lng, time: timeStr, packet });
+            parsed[veh].push({ lat, lng, time: timeStr, ts: rawTs, packet });
         });
+
+        // सबसे ताज़ा समय (Latest Timestamp) को सबसे ऊपर (Index 0) पर लाना
+        for (let veh in parsed) {
+            parsed[veh].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        }
         return parsed;
     }
 
     async function initApp() {
         try {
             allData = await fetchDirectFromCloud();
-            populateDropdown("Cloud Live");
+            populateDropdown("Cloud Live ✅");
         } catch (e) {
             try {
                 const response = await fetch('vehicle_data.json?t=' + Date.now());
                 allData = await response.json();
-                populateDropdown("Saved Sync");
+                populateDropdown("Saved Sync (" + e.message + ")");
             } catch (err) {
                 document.getElementById('statusText').innerText = "⚠️ डेटा लोड नहीं हो पाया: " + e.message;
             }
@@ -177,7 +183,7 @@
          .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`).addTo(routeLayer);
 
         const latest = points[0];
-        L.circleMarker([latest.lat, oldest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
+        L.circleMarker([latest.lat, latest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
          .bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).addTo(routeLayer).openPopup();
 
         if (firstLoad && allBounds.length > 0) {
