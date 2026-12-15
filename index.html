@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Live Vehicle Track (24x7 Cloud)</title>
+    <title>Live Vehicle Track (24x7 Direct)</title>
     <link rel="stylesheet" href="leaflet.css" />
     <style>
         * { box-sizing: border-box; }
@@ -28,26 +28,24 @@
         <select id="vehicleSelect" onchange="updateMap()">
             <option value="">लोड हो रहा है...</option>
         </select>
-        <button onclick="loadData()">🔄 रिफ्रेश</button>
+        <button onclick="initApp()">🔄 रिफ्रेश</button>
     </div>
 </div>
 
 <div id="map"></div>
 
 <div id="info-panel">
-    <div id="statusText">डेटा लोड हो रहा है...</div>
+    <div id="statusText">लाइव लोकेशन लोड हो रही है...</div>
 </div>
 
 <script src="leaflet.js"></script>
 <script>
     var map = L.map('map').setView([24.6020, 73.8181], 14);
-    
     var osmUrl = 'https://{s}.tile.openstreetmap' + '.org/{z}/{x}/{y}.png';
     var esriUrl = 'https://server.arcgisonline' + '.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 
     var streetLayer = L.tileLayer(osmUrl, { maxZoom: 19, attribution: '© OpenStreetMap' });
     var satLayer = L.tileLayer(esriUrl, { maxZoom: 19, attribution: '© Esri' });
-    
     streetLayer.addTo(map);
     L.control.layers({ "Road Map": streetLayer, "Satellite View": satLayer }).addTo(map);
 
@@ -55,7 +53,9 @@
     var allData = {};
     var firstLoad = true;
 
-    // दो पॉइंट्स के बीच की दूरी (मीटर में) निकालने का फॉर्मूला
+    const LOGIN_API = atob("aHR0cHM6Ly9pb2NyYW1zYXBpLmtyaXRpbGFicy5jb20vdXNlci9sb2dpbg==");
+    const DATA_API = atob("aHR0cHM6Ly92dHNhcGkua3JpdGlsYWJzLmNvbS9yZXBvcnQvcm12dHMvdHJhbnNhY3Rpb24vbGlzdA==");
+
     function getDistanceMeters(lat1, lon1, lat2, lon2) {
         const R = 6371e3;
         const p1 = lat1 * Math.PI/180, p2 = lat2 * Math.PI/180;
@@ -64,57 +64,131 @@
         return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
     }
 
-    async function loadData() {
+    function findToken(obj) {
+        if (typeof obj === 'string' && obj.startsWith('eyJ')) return obj;
+        if (obj && typeof obj === 'object') {
+            for (let k in obj) {
+                let res = findToken(obj[k]);
+                if (res) return res;
+            }
+        }
+        return null;
+    }
+
+    function findRecords(obj) {
+        if (Array.isArray(obj) && obj.length > 0 && typeof obj[0] === 'object') {
+            if ('vehicleNumber' in obj[0] || 'coordinates' in obj[0] || 'latitude' in obj[0]) return obj;
+        }
+        if (obj && typeof obj === 'object') {
+            for (let k in obj) {
+                let res = findRecords(obj[k]);
+                if (res) return res;
+            }
+        }
+        return [];
+    }
+    async function fetchDirectFromMobile() {
+        const loginRes = await fetch(LOGIN_API, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                username: "dilipsinghrathore1967@gmail.com",
+                password: "nKmliKRqr4",
+                loginFrom: "VTSDMS"
+            })
+        });
+        const loginJson = await loginRes.json();
+        const token = findToken(loginJson);
+        if (!token) throw new Error("No token");
+
+        const fromMs = Date.now() - (24 * 60 * 60 * 1000);
+        const dataRes = await fetch(DATA_API, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + token
+            },
+            body: JSON.stringify({
+                fromDate: fromMs, toDate: null, vehicleNumber: null,
+                groundSpeed: null, frameStatus: "", packetTypes: null,
+                imeiNo: null, packetStatus: null, timeZone: "Asia/Calcutta",
+                timeZoneOffset: "+05:30", pageSize: 500, pageNumber: 1
+            })
+        });
+        const dataJson = await dataRes.json();
+        const records = findRecords(dataJson);
+        if (!records.length) throw new Error("No records");
+
+        let parsed = {};
+        records.forEach(rec => {
+            let veh = rec.vehicleNumber || rec.vehicleNo || "UNKNOWN";
+            let coords = String(rec.coordinates || "");
+            let lat = null, lng = null;
+            if (coords.includes(",")) {
+                let parts = coords.split(",");
+                lat = parseFloat(parts[0]); lng = parseFloat(parts[1]);
+            }
+            if (!lat || !lng) return;
+
+            let timeStr = String(rec.gpsTime || rec.createdOn || "");
+            if (!isNaN(timeStr) && Number(timeStr) > 1000000000000) {
+                let d = new Date(Number(timeStr));
+                timeStr = d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' });
+            }
+            let packet = String(rec.packetType || rec.frameStatus || "Normal");
+
+            if (!parsed[veh]) parsed[veh] = [];
+            parsed[veh].push({ lat, lng, time: timeStr, packet });
+        });
+        return parsed;
+    }
+
+    async function initApp() {
         try {
-            const response = await fetch('vehicle_data.json?t=' + new Date().getTime());
-            if (!response.ok) throw new Error("File not found");
-            allData = await response.json();
-            
-            const select = document.getElementById('vehicleSelect');
-            const currentVal = select.value;
-            const vehicles = Object.keys(allData);
-
-            if (vehicles.length === 0) {
-                document.getElementById('statusText').innerText = "⚠️ डेटा का इंतज़ार है...";
-                return;
+            allData = await fetchDirectFromMobile();
+            populateDropdown("Direct Live");
+        } catch (e) {
+            try {
+                const response = await fetch('vehicle_data.json?t=' + Date.now());
+                allData = await response.json();
+                populateDropdown("Saved Sync");
+            } catch (err) {
+                document.getElementById('statusText').innerText = "⚠️ डेटा लोड नहीं हो पाया।";
             }
-            
-            select.innerHTML = '';
-            vehicles.forEach(veh => {
-                let opt = document.createElement('option');
-                opt.value = veh;
-                opt.textContent = `${veh} (${allData[veh].length} pts)`;
-                select.appendChild(opt);
-            });
-
-            if (currentVal && allData[currentVal]) {
-                select.value = currentVal;
-            }
-            updateMap();
-        } catch (err) {
-            document.getElementById('statusText').innerText = "⚠️ डेटा लोड करने में समस्या आई। रिफ्रेश दबाएं।";
         }
     }
 
-    function updateMap() {
+    function populateDropdown(source) {
+        const select = document.getElementById('vehicleSelect');
+        const currentVal = select.value;
+        const vehicles = Object.keys(allData);
+        if (!vehicles.length) return;
+
+        select.innerHTML = '';
+        vehicles.forEach(veh => {
+            let opt = document.createElement('option');
+            opt.value = veh;
+            opt.textContent = `${veh} (${allData[veh].length} pts)`;
+            select.appendChild(opt);
+        });
+        if (currentVal && allData[currentVal]) select.value = currentVal;
+        updateMap(source);
+    }
+
+    function updateMap(source = "") {
         const veh = document.getElementById('vehicleSelect').value;
         if (!veh || !allData[veh]) return;
 
         routeLayer.clearLayers();
         const points = allData[veh];
-        if (points.length === 0) return;
-
         let totalDistMeters = 0;
         let allBounds = [];
 
-        // 1. हर दो पॉइंट्स के बीच लाइन खींचना (500m से ज़्यादा गैप पर डॉट-डॉट Dashed Line)
         for (let i = 0; i < points.length - 1; i++) {
-            const p1 = points[i];
-            const p2 = points[i + 1];
+            const p1 = points[i], p2 = points[i + 1];
             const dist = getDistanceMeters(p1.lat, p1.lng, p2.lat, p2.lng);
             totalDistMeters += dist;
-
-            const isGap = dist > 500; // 500 मीटर से ज़्यादा सीधा जंप = नेटवर्क गैप
+            const isGap = dist > 500;
             L.polyline([[p1.lat, p1.lng], [p2.lat, p2.lng]], {
                 color: isGap ? '#f97316' : '#2563eb',
                 weight: isGap ? 3 : 5,
@@ -123,7 +197,6 @@
             }).addTo(routeLayer);
         }
 
-        // 2. रास्ते के बिंदु और स्टॉपेज (Ignition Off = लाल डॉट)
         points.forEach((p, idx) => {
             allBounds.push([p.lat, p.lng]);
             if (idx === 0) return;
@@ -133,27 +206,16 @@
                 fillColor: isOff ? '#ef4444' : '#60a5fa',
                 fillOpacity: 0.9,
                 radius: isOff ? 7 : 3.5
-            })
-            .bindPopup(`<b>${veh}</b><br>समय: ${p.time}<br>स्थिति: <b>${p.packet}</b>`)
-            .addTo(routeLayer);
+            }).bindPopup(`<b>${veh}</b><br>समय: ${p.time}<br>स्थिति: <b>${p.packet}</b>`).addTo(routeLayer);
         });
 
-        // 3. ट्रैक की शुरुआत (हरा डॉट)
         const oldest = points[points.length - 1];
         L.circleMarker([oldest.lat, oldest.lng], { color: '#15803d', fillColor: '#22c55e', fillOpacity: 1, radius: 7 })
-         .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`)
-         .addTo(routeLayer);
+         .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`).addTo(routeLayer);
 
-        // 4. ताज़ा (Live) लोकेशन पिन
         const latest = points[0];
-        const liveMarker = L.circleMarker([latest.lat, latest.lng], {
-            color: '#ffffff',
-            weight: 3,
-            fillColor: '#16a34a',
-            fillOpacity: 1,
-            radius: 10
-        }).addTo(routeLayer);
-        liveMarker.bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).openPopup();
+        L.circleMarker([latest.lat, latest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
+         .bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).addTo(routeLayer).openPopup();
 
         if (firstLoad && allBounds.length > 0) {
             map.fitBounds(allBounds, { padding: [40, 40] });
@@ -163,12 +225,12 @@
         const totalKm = (totalDistMeters / 1000).toFixed(2);
         const badgeClass = latest.packet.toLowerCase().includes('off') ? 'badge-off' : 'badge-live';
         document.getElementById('statusText').innerHTML = 
-            `<b>गाड़ी:</b> ${veh} <span class="${badgeClass}">${latest.packet}</span> | <b>दूरी:</b> ${totalKm} km<br>` +
+            `<b>गाड़ी:</b> ${veh} <span class="${badgeClass}">${latest.packet}</span> | <b>दूरी:</b> ${totalKm} km (${source})<br>` +
             `<b>ताज़ा समय:</b> ${latest.time} | <b>पॉइंट्स:</b> ${points.length}`;
     }
 
-    setInterval(loadData, 30000);
-    loadData();
+    setInterval(initApp, 60000);
+    initApp();
 </script>
 </body>
 </html>
