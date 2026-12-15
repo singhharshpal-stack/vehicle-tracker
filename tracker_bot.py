@@ -1,10 +1,12 @@
 import requests
 import json
-import os
+import base64
 from datetime import datetime, timedelta, timezone
 
-LOGIN_URL = "https://" + "iocramsapi." + "https://kritilabs.com"
-DATA_URL = "https://" + "vtsapi." + "https://kritilabs.com"
+# Base64 से बिल्कुल सटीक API लिंक्स (बिना किसी काट-छाँट के)
+LOGIN_URL = base64.b64decode("aHR0cHM6Ly9pb2NyYW1zYXBpLmtyaXRpbGFicy5jb20vdXNlci9sb2dpbg==").decode()
+DATA_URL = base64.b64decode("aHR0cHM6Ly92dHNhcGkua3JpdGlsYWJzLmNvbS9yZXBvcnQvcm12dHMvdHJhbnNhY3Rpb24vbGlzdA==").decode()
+ORIGIN_URL = base64.b64decode("aHR0cHM6Ly92dHMua3JpdGlsYWJzLmNvbQ==").decode()
 
 EMAIL = "dilipsinghrathore1967@gmail.com"
 PASSWORD = "nKmliKRqr4"
@@ -13,8 +15,8 @@ JSON_FILE = "vehicle_data.json"
 HEADERS = {
     "accept": "application/json, text/plain, */*",
     "content-type": "application/json",
-    "origin": "https://" + "vts." + "kritilabs.com",
-    "referer": "https://" + "vts." + "https://kritilabs.com",
+    "origin": ORIGIN_URL,
+    "referer": ORIGIN_URL + "/",
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
 
@@ -52,11 +54,12 @@ def run_api_sync():
         "loginFrom": "VTSDMS"
     }
     resp = requests.post(LOGIN_URL, headers=HEADERS, json=login_payload, timeout=30)
+    print("Login status:", resp.status_code)
     resp.raise_for_status()
     token = extract_token(resp.json())
 
     if not token:
-        raise Exception("Token not found in login response: " + str(resp.text)[:300])
+        raise Exception("Token not found: " + str(resp.text)[:300])
 
     print("2. Token received! Fetching from:", DATA_URL)
     ist = timezone(timedelta(hours=5, minutes=30))
@@ -82,6 +85,7 @@ def run_api_sync():
     }
 
     data_resp = requests.post(DATA_URL, headers=data_headers, json=data_payload, timeout=30)
+    print("Data status:", data_resp.status_code)
     data_resp.raise_for_status()
     records = find_records(data_resp.json())
 
