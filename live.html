@@ -1,1 +1,195 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Live Vehicle Track (24x7 Cloud)</title>
+    <link rel="stylesheet" href="leaflet.css" />
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        #topbar { background: #0f172a; color: white; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .title { font-size: 16px; font-weight: bold; white-space: nowrap; }
+        .controls { display: flex; gap: 6px; align-items: center; }
+        select, button { padding: 7px 10px; font-size: 14px; border-radius: 6px; border: none; }
+        select { max-width: 190px; font-weight: bold; }
+        button { background: #2563eb; color: white; cursor: pointer; font-weight: bold; white-space: nowrap; }
+        #map { flex-grow: 1; width: 100%; height: 100%; background: #e2e8f0; }
+        #info-panel { background: #ffffff; padding: 10px 14px; border-top: 2px solid #cbd5e1; font-size: 13px; line-height: 1.5; }
+        .badge-live { background: #16a34a; color: white; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+        .badge-off { background: #dc2626; color: white; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="topbar">
+    <div class="title">🚚 लाइव ट्रैक</div>
+    <div class="controls">
+        <select id="vehicleSelect" onchange="updateMap()">
+            <option value="">लोड हो रहा है...</option>
+        </select>
+        <button onclick="initApp()">🔄 रिफ्रेश</button>
+    </div>
+</div>
+
+<div id="map"></div>
+
+<div id="info-panel">
+    <div id="statusText">लाइव लोकेशन लोड हो रही है...</div>
+</div>
+
+<script src="leaflet.js"></script>
+<script>
+    var map = L.map('map').setView([24.6020, 73.8181], 14);
+    var osmUrl = 'https://{s}.tile.openstreetmap' + '.org/{z}/{x}/{y}.png';
+    var esriUrl = 'https://server.arcgisonline' + '.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+
+    var streetLayer = L.tileLayer(osmUrl, { maxZoom: 19, attribution: '© OpenStreetMap' });
+    var satLayer = L.tileLayer(esriUrl, { maxZoom: 19, attribution: '© Esri' });
+    streetLayer.addTo(map);
+    L.control.layers({ "Road Map": streetLayer, "Satellite View": satLayer }).addTo(map);
+
+    var routeLayer = L.layerGroup().addTo(map);
+    var allData = {};
+    var firstLoad = true;
+
+    const WORKER_API = atob("aHR0cHM6Ly9ncHMtbGl2ZS1hcGkuc2luZ2gtaGFyc2hwYWwud29ya2Vycy5kZXYv");
+
+    function getDistanceMeters(lat1, lon1, lat2, lon2) {
+        const R = 6371e3;
+        const p1 = lat1 * Math.PI/180, p2 = lat2 * Math.PI/180;
+        const dp = (lat2-lat1) * Math.PI/180, dl = (lon2-lon1) * Math.PI/180;
+        const a = Math.sin(dp/2)*Math.sin(dp/2) + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)*Math.sin(dl/2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+
+    function findRecords(obj) {
+        if (Array.isArray(obj) && obj.length > 0 && typeof obj[0] === 'object') {
+            if ('vehicleNumber' in obj[0] || 'latitude' in obj[0] || 'coordinates' in obj[0]) return obj;
+        }
+        if (obj && typeof obj === 'object') {
+            for (let k in obj) {
+                let res = findRecords(obj[k]);
+                if (res) return res;
+            }
+        }
+        return [];
+    }
+    async function fetchDirectFromCloud() {
+        const dataRes = await fetch(WORKER_API + "?t=" + Date.now());
+        const dataJson = await dataRes.json();
+        if (dataJson.error) throw new Error(dataJson.error);
+        const records = findRecords(dataJson);
+        if (!records.length) throw new Error("No records");
+
+        let parsed = {};
+        records.forEach(rec => {
+            let veh = rec.vehicleNumber || rec.vehicleNo || "UNKNOWN";
+            let lat = parseFloat(rec.latitude);
+            let lng = parseFloat(rec.longitude);
+            if (!lat || !lng) return;
+
+            let rawTs = Number(rec.gpsTime || rec.dateCreated || 0);
+            let timeStr = String(rec.gpsTime || "");
+            if (!isNaN(rawTs) && rawTs > 1000000000000) {
+                let d = new Date(rawTs);
+                timeStr = d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' });
+            }
+            let packet = String(rec.packetTypeDescription || rec.packetType || "Normal");
+
+            if (!parsed[veh]) parsed[veh] = [];
+            parsed[veh].push({ lat, lng, time: timeStr, ts: rawTs, packet });
+        });
+
+        for (let veh in parsed) {
+            parsed[veh].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        }
+        return parsed;
+    }
+
+    async function initApp() {
+        try {
+            allData = await fetchDirectFromCloud();
+            populateDropdown("Cloud Live ✅");
+        } catch (e) {
+            document.getElementById('statusText').innerText = "⚠️ एरर: " + e.message;
+        }
+    }
+
+    function populateDropdown(source) {
+        const select = document.getElementById('vehicleSelect');
+        const currentVal = select.value;
+        const vehicles = Object.keys(allData);
+        if (!vehicles.length) return;
+
+        select.innerHTML = '';
+        vehicles.forEach(veh => {
+            let opt = document.createElement('option');
+            opt.value = veh;
+            opt.textContent = `${veh} (${allData[veh].length} pts)`;
+            select.appendChild(opt);
+        });
+        if (currentVal && allData[currentVal]) select.value = currentVal;
+        updateMap(source);
+    }
+
+    function updateMap(source = "") {
+        const veh = document.getElementById('vehicleSelect').value;
+        if (!veh || !allData[veh]) return;
+
+        routeLayer.clearLayers();
+        const points = allData[veh];
+        let totalDistMeters = 0;
+        let allBounds = [];
+
+        for (let i = 0; i < points.length - 1; i++) {
+            const p1 = points[i], p2 = points[i + 1];
+            const dist = getDistanceMeters(p1.lat, p1.lng, p2.lat, p2.lng);
+            totalDistMeters += dist;
+            const isGap = dist > 500;
+            L.polyline([[p1.lat, p1.lng], [p2.lat, p2.lng]], {
+                color: isGap ? '#f97316' : '#2563eb',
+                weight: isGap ? 3 : 5,
+                opacity: 0.85,
+                dashArray: isGap ? '8, 8' : null
+            }).addTo(routeLayer);
+        }
+
+        points.forEach((p, idx) => {
+            allBounds.push([p.lat, p.lng]);
+            if (idx === 0) return;
+            const isOff = p.packet.toLowerCase().includes('off');
+            L.circleMarker([p.lat, p.lng], {
+                color: isOff ? '#dc2626' : '#1d4ed8',
+                fillColor: isOff ? '#ef4444' : '#60a5fa',
+                fillOpacity: 0.9,
+                radius: isOff ? 7 : 3.5
+            }).bindPopup(`<b>${veh}</b><br>समय: ${p.time}<br>स्थिति: <b>${p.packet}</b>`).addTo(routeLayer);
+        });
+
+        const oldest = points[points.length - 1];
+        L.circleMarker([oldest.lat, oldest.lng], { color: '#15803d', fillColor: '#22c55e', fillOpacity: 1, radius: 7 })
+         .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`).addTo(routeLayer);
+
+        const latest = points[0];
+        L.circleMarker([latest.lat, latest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
+         .bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).addTo(routeLayer).openPopup();
+
+        if (firstLoad && allBounds.length > 0) {
+            map.fitBounds(allBounds, { padding: [40, 40] });
+            firstLoad = false;
+        }
+
+        const totalKm = (totalDistMeters / 1000).toFixed(2);
+        const badgeClass = latest.packet.toLowerCase().includes('off') ? 'badge-off' : 'badge-live';
+        document.getElementById('statusText').innerHTML = 
+            `<b>गाड़ी:</b> ${veh} <span class="${badgeClass}">${latest.packet}</span> | <b>दूरी:</b> ${totalKm} km (${source})<br>` +
+            `<b>ताज़ा समय:</b> ${latest.time} | <b>पॉइंट्स:</b> ${points.length}`;
+    }
+
+    setInterval(initApp, 60000);
+    initApp();
+</script>
+</body>
+</html>
 
