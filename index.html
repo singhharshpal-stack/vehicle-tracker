@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Live Vehicle Track (24x7 Cloud)</title>
+    <link rel="stylesheet" href="leaflet.css" />
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        #topbar { background: #0f172a; color: white; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .title { font-size: 16px; font-weight: bold; white-space: nowrap; }
+        .controls { display: flex; gap: 6px; align-items: center; }
+        select, button { padding: 7px 10px; font-size: 14px; border-radius: 6px; border: none; }
+        select { max-width: 190px; font-weight: bold; }
+        button { background: #2563eb; color: white; cursor: pointer; font-weight: bold; white-space: nowrap; }
+        #map { flex-grow: 1; width: 100%; height: 100%; background: #e2e8f0; }
+        #info-panel { background: #ffffff; padding: 10px 14px; border-top: 2px solid #cbd5e1; font-size: 13px; line-height: 1.5; }
+        .badge-live { background: #16a34a; color: white; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+        .badge-off { background: #dc2626; color: white; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="topbar">
+    <div class="title">🚚 लाइव ट्रैक</div>
+    <div class="controls">
+        <select id="vehicleSelect" onchange="updateMap()">
+            <option value="">लोड हो रहा है...</option>
+        </select>
+        <button onclick="loadData()">🔄 रिफ्रेश</button>
+    </div>
+</div>
+
+<div id="map"></div>
+
+<div id="info-panel">
+    <div id="statusText">डेटा लोड हो रहा है...</div>
+</div>
+
+<script src="leaflet.js"></script>
+<script>
+    var map = L.map('map').setView([24.6020, 73.8181], 14);
+    
+    var osmUrl = 'https://{s}.tile.openstreetmap' + '.org/{z}/{x}/{y}.png';
+    var esriUrl = 'https://server.arcgisonline' + '.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+
+    var streetLayer = L.tileLayer(osmUrl, { maxZoom: 19, attribution: '© OpenStreetMap' });
+    var satLayer = L.tileLayer(esriUrl, { maxZoom: 19, attribution: '© Esri' });
+    
+    streetLayer.addTo(map);
+    L.control.layers({ "Road Map": streetLayer, "Satellite View": satLayer }).addTo(map);
+
+    var routeLayer = L.layerGroup().addTo(map);
+    var allData = {};
+    var firstLoad = true;
+
+    // दो पॉइंट्स के बीच की दूरी (मीटर में) निकालने का फॉर्मूला
+    function getDistanceMeters(lat1, lon1, lat2, lon2) {
+        const R = 6371e3;
+        const p1 = lat1 * Math.PI/180, p2 = lat2 * Math.PI/180;
+        const dp = (lat2-lat1) * Math.PI/180, dl = (lon2-lon1) * Math.PI/180;
+        const a = Math.sin(dp/2)*Math.sin(dp/2) + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)*Math.sin(dl/2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+
+    async function loadData() {
+        try {
+            const response = await fetch('vehicle_data.json?t=' + new Date().getTime());
+            if (!response.ok) throw new Error("File not found");
+            allData = await response.json();
+            
+            const select = document.getElementById('vehicleSelect');
+            const currentVal = select.value;
+            const vehicles = Object.keys(allData);
+
+            if (vehicles.length === 0) {
+                document.getElementById('statusText').innerText = "⚠️ डेटा का इंतज़ार है...";
+                return;
+            }
+            
+            select.innerHTML = '';
+            vehicles.forEach(veh => {
+                let opt = document.createElement('option');
+                opt.value = veh;
+                opt.textContent = `${veh} (${allData[veh].length} pts)`;
+                select.appendChild(opt);
+            });
+
+            if (currentVal && allData[currentVal]) {
+                select.value = currentVal;
+            }
+            updateMap();
+        } catch (err) {
+            document.getElementById('statusText').innerText = "⚠️ डेटा लोड करने में समस्या आई। रिफ्रेश दबाएं।";
+        }
+    }
+
+    function updateMap() {
+        const veh = document.getElementById('vehicleSelect').value;
+        if (!veh || !allData[veh]) return;
+
+        routeLayer.clearLayers();
+        const points = allData[veh];
+        if (points.length === 0) return;
+
+        let totalDistMeters = 0;
+        let allBounds = [];
+
+        // 1. हर दो पॉइंट्स के बीच लाइन खींचना (500m से ज़्यादा गैप पर डॉट-डॉट Dashed Line)
+        for (let i = 0; i < points.length - 1; i++) {
+            const p1 = points[i];
+            const p2 = points[i + 1];
+            const dist = getDistanceMeters(p1.lat, p1.lng, p2.lat, p2.lng);
+            totalDistMeters += dist;
+
+            const isGap = dist > 500; // 500 मीटर से ज़्यादा सीधा जंप = नेटवर्क गैप
+            L.polyline([[p1.lat, p1.lng], [p2.lat, p2.lng]], {
+                color: isGap ? '#f97316' : '#2563eb',
+                weight: isGap ? 3 : 5,
+                opacity: 0.85,
+                dashArray: isGap ? '8, 8' : null
+            }).addTo(routeLayer);
+        }
+
+        // 2. रास्ते के बिंदु और स्टॉपेज (Ignition Off = लाल डॉट)
+        points.forEach((p, idx) => {
+            allBounds.push([p.lat, p.lng]);
+            if (idx === 0) return;
+            const isOff = p.packet.toLowerCase().includes('off');
+            L.circleMarker([p.lat, p.lng], {
+                color: isOff ? '#dc2626' : '#1d4ed8',
+                fillColor: isOff ? '#ef4444' : '#60a5fa',
+                fillOpacity: 0.9,
+                radius: isOff ? 7 : 3.5
+            })
+            .bindPopup(`<b>${veh}</b><br>समय: ${p.time}<br>स्थिति: <b>${p.packet}</b>`)
+            .addTo(routeLayer);
+        });
+
+        // 3. ट्रैक की शुरुआत (हरा डॉट)
+        const oldest = points[points.length - 1];
+        L.circleMarker([oldest.lat, oldest.lng], { color: '#15803d', fillColor: '#22c55e', fillOpacity: 1, radius: 7 })
+         .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`)
+         .addTo(routeLayer);
+
+        // 4. ताज़ा (Live) लोकेशन पिन
+        const latest = points[0];
+        const liveMarker = L.circleMarker([latest.lat, latest.lng], {
+            color: '#ffffff',
+            weight: 3,
+            fillColor: '#16a34a',
+            fillOpacity: 1,
+            radius: 10
+        }).addTo(routeLayer);
+        liveMarker.bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).openPopup();
+
+        if (firstLoad && allBounds.length > 0) {
+            map.fitBounds(allBounds, { padding: [40, 40] });
+            firstLoad = false;
+        }
+
+        const totalKm = (totalDistMeters / 1000).toFixed(2);
+        const badgeClass = latest.packet.toLowerCase().includes('off') ? 'badge-off' : 'badge-live';
+        document.getElementById('statusText').innerHTML = 
+            `<b>गाड़ी:</b> ${veh} <span class="${badgeClass}">${latest.packet}</span> | <b>दूरी:</b> ${totalKm} km<br>` +
+            `<b>ताज़ा समय:</b> ${latest.time} | <b>पॉइंट्स:</b> ${points.length}`;
+    }
+
+    setInterval(loadData, 30000);
+    loadData();
+</script>
+</body>
+</html>
