@@ -78,34 +78,36 @@
     async function fetchDirectFromCloud() {
         const dataRes = await fetch(WORKER_API + "?t=" + Date.now());
         const dataJson = await dataRes.json();
-        if (dataJson.error) throw new Error(dataJson.error + " (" + (dataJson.status || "") + ")");
+        if (dataJson.error) throw new Error(dataJson.error);
         const records = findRecords(dataJson);
         if (!records.length) throw new Error("No records");
 
         let parsed = {};
         records.forEach(rec => {
             let veh = rec.vehicleNumber || rec.vehicleNo || "UNKNOWN";
-            let coords = String(rec.coordinates || "");
-            let lat = null, lng = null;
-            if (coords.includes(",")) {
-                let parts = coords.split(",");
-                lat = parseFloat(parts[0]); lng = parseFloat(parts[1]);
+            let lat = parseFloat(rec.latitude);
+            let lng = parseFloat(rec.longitude);
+            
+            if ((!lat || !lng) && rec.coordinates && String(rec.coordinates).includes(",")) {
+                let parts = String(rec.coordinates).split(",");
+                lat = parseFloat(parts[0]);
+                lng = parseFloat(parts[1]);
             }
             if (!lat || !lng) return;
 
-            let rawTs = Number(rec.gpsTime || rec.createdOn || 0);
-            let timeStr = String(rec.gpsTime || rec.createdOn || "");
+            let rawTs = Number(rec.gpsTime || rec.dateCreated || 0);
+            let timeStr = String(rec.gpsTime || rec.dateCreated || "");
             if (!isNaN(rawTs) && rawTs > 1000000000000) {
                 let d = new Date(rawTs);
                 timeStr = d.toLocaleString('en-GB', { timeZone: 'Asia/Kolkata' });
             }
-            let packet = String(rec.packetType || rec.frameStatus || "Normal");
+            let packet = String(rec.packetTypeDescription || rec.packetType || rec.packetStatusDescription || "Normal");
 
             if (!parsed[veh]) parsed[veh] = [];
             parsed[veh].push({ lat, lng, time: timeStr, ts: rawTs, packet });
         });
 
-        // सबसे ताज़ा समय (Latest Timestamp) को सबसे ऊपर (Index 0) पर लाना
+        // सबसे ताज़ा समय (Latest Timestamp) को सबसे ऊपर लाना
         for (let veh in parsed) {
             parsed[veh].sort((a, b) => (b.ts || 0) - (a.ts || 0));
         }
