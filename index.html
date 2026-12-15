@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Live Vehicle Track (24x7 Direct)</title>
+    <title>Live Vehicle Track (24x7 Cloud)</title>
     <link rel="stylesheet" href="leaflet.css" />
     <style>
         * { box-sizing: border-box; }
@@ -53,8 +53,7 @@
     var allData = {};
     var firstLoad = true;
 
-    const LOGIN_API = atob("aHR0cHM6Ly9pb2NyYW1zYXBpLmtyaXRpbGFicy5jb20vdXNlci9sb2dpbg==");
-    const DATA_API = atob("aHR0cHM6Ly92dHNhcGkua3JpdGlsYWJzLmNvbS9yZXBvcnQvcm12dHMvdHJhbnNhY3Rpb24vbGlzdA==");
+    const WORKER_API = "https://" + "gps-live-api.singh-harshpal." + "workers.dev/";
 
     function getDistanceMeters(lat1, lon1, lat2, lon2) {
         const R = 6371e3;
@@ -62,17 +61,6 @@
         const dp = (lat2-lat1) * Math.PI/180, dl = (lon2-lon1) * Math.PI/180;
         const a = Math.sin(dp/2)*Math.sin(dp/2) + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)*Math.sin(dl/2);
         return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    }
-
-    function findToken(obj) {
-        if (typeof obj === 'string' && obj.startsWith('eyJ')) return obj;
-        if (obj && typeof obj === 'object') {
-            for (let k in obj) {
-                let res = findToken(obj[k]);
-                if (res) return res;
-            }
-        }
-        return null;
     }
 
     function findRecords(obj) {
@@ -87,35 +75,10 @@
         }
         return [];
     }
-    async function fetchDirectFromMobile() {
-        const loginRes = await fetch(LOGIN_API, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                username: "dilipsinghrathore1967@gmail.com",
-                password: "nKmliKRqr4",
-                loginFrom: "VTSDMS"
-            })
-        });
-        const loginJson = await loginRes.json();
-        const token = findToken(loginJson);
-        if (!token) throw new Error("No token");
-
-        const fromMs = Date.now() - (24 * 60 * 60 * 1000);
-        const dataRes = await fetch(DATA_API, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + token
-            },
-            body: JSON.stringify({
-                fromDate: fromMs, toDate: null, vehicleNumber: null,
-                groundSpeed: null, frameStatus: "", packetTypes: null,
-                imeiNo: null, packetStatus: null, timeZone: "Asia/Calcutta",
-                timeZoneOffset: "+05:30", pageSize: 500, pageNumber: 1
-            })
-        });
+    async function fetchDirectFromCloud() {
+        const dataRes = await fetch(WORKER_API + "?t=" + Date.now());
         const dataJson = await dataRes.json();
+        if (dataJson.error) throw new Error(dataJson.error);
         const records = findRecords(dataJson);
         if (!records.length) throw new Error("No records");
 
@@ -145,15 +108,15 @@
 
     async function initApp() {
         try {
-            allData = await fetchDirectFromMobile();
-            populateDropdown("Direct Live");
+            allData = await fetchDirectFromCloud();
+            populateDropdown("Cloud Live");
         } catch (e) {
             try {
                 const response = await fetch('vehicle_data.json?t=' + Date.now());
                 allData = await response.json();
                 populateDropdown("Saved Sync");
             } catch (err) {
-                document.getElementById('statusText').innerText = "⚠️ डेटा लोड नहीं हो पाया।";
+                document.getElementById('statusText').innerText = "⚠️ डेटा लोड नहीं हो पाया: " + e.message;
             }
         }
     }
@@ -214,7 +177,7 @@
          .bindPopup(`<b>ट्रैक की शुरुआत</b><br>समय: ${oldest.time}`).addTo(routeLayer);
 
         const latest = points[0];
-        L.circleMarker([latest.lat, latest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
+        L.circleMarker([latest.lat, oldest.lng], { color: '#ffffff', weight: 3, fillColor: '#16a34a', fillOpacity: 1, radius: 10 })
          .bindPopup(`<b>🚚 ${veh} (ताज़ा लोकेशन)</b><br>समय: ${latest.time}<br>स्थिति: ${latest.packet}`).addTo(routeLayer).openPopup();
 
         if (firstLoad && allBounds.length > 0) {
