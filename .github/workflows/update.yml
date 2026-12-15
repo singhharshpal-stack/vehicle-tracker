@@ -1,0 +1,24 @@
+name: 24x7 Live API Vehicle Sync
+on:
+  schedule:
+    - cron: '*/5 * * * *' # हर 5 मिनट में 24x7 चलेगा (लैपटॉप बंद होने पर भी)
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync-gps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install requests
+          python tracker_bot.py
+      - run: |
+          git config user.name "GPS API Bot"
+          git config user.email "bot@github.com"
+          git add vehicle_data.json
+          git commit -m "24x7 API GPS update" || exit 0
+          git push
