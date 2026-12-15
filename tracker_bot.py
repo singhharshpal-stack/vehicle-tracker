@@ -3,7 +3,6 @@ import json
 import base64
 from datetime import datetime, timedelta, timezone
 
-# Base64 से बिल्कुल सटीक API लिंक्स (बिना किसी काट-छाँट के)
 LOGIN_URL = base64.b64decode("aHR0cHM6Ly9pb2NyYW1zYXBpLmtyaXRpbGFicy5jb20vdXNlci9sb2dpbg==").decode()
 DATA_URL = base64.b64decode("aHR0cHM6Ly92dHNhcGkua3JpdGlsYWJzLmNvbS9yZXBvcnQvcm12dHMvdHJhbnNhY3Rpb24vbGlzdA==").decode()
 ORIGIN_URL = base64.b64decode("aHR0cHM6Ly92dHMua3JpdGlsYWJzLmNvbQ==").decode()
@@ -12,12 +11,21 @@ EMAIL = "dilipsinghrathore1967@gmail.com"
 PASSWORD = "nKmliKRqr4"
 JSON_FILE = "vehicle_data.json"
 
+# असली Chrome ब्राउज़र के पूरे हेडर्स (ताकि 406 एरर न आए)
 HEADERS = {
     "accept": "application/json, text/plain, */*",
+    "accept-language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7,hi;q=0.6",
     "content-type": "application/json",
     "origin": ORIGIN_URL,
+    "priority": "u=1, i",
     "referer": ORIGIN_URL + "/",
-    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "same-site",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
 }
 
 def extract_token(obj):
@@ -47,14 +55,17 @@ def find_records(obj):
     return []
 
 def run_api_sync():
+    session = requests.Session()
     print("1. Logging in to:", LOGIN_URL)
     login_payload = {
         "username": EMAIL,
         "password": PASSWORD,
         "loginFrom": "VTSDMS"
     }
-    resp = requests.post(LOGIN_URL, headers=HEADERS, json=login_payload, timeout=30)
+    resp = session.post(LOGIN_URL, headers=HEADERS, data=json.dumps(login_payload), timeout=30)
     print("Login status:", resp.status_code)
+    if resp.status_code != 200:
+        print("Server reply:", resp.text[:300])
     resp.raise_for_status()
     token = extract_token(resp.json())
 
@@ -84,7 +95,7 @@ def run_api_sync():
         "pageNumber": 1
     }
 
-    data_resp = requests.post(DATA_URL, headers=data_headers, json=data_payload, timeout=30)
+    data_resp = session.post(DATA_URL, headers=data_headers, data=json.dumps(data_payload), timeout=30)
     print("Data status:", data_resp.status_code)
     data_resp.raise_for_status()
     records = find_records(data_resp.json())
