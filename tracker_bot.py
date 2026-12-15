@@ -1,152 +1,144 @@
-import time
+import requests
 import json
 import os
-import re
-import subprocess
-from playwright.sync_api import sync_playwright
+import time
+from datetime import datetime, timedelta, timezone
 
-HOST = "vts." + "kritilabs.com"
-LOGIN_URL = "https://" + HOST + "/"
-DATA_URL = "https://" + HOST + "/rmvts/transaction"
+LOGIN_URL = "https://" + "iocramsapi.kritilabs.com/user/login"
+DATA_URL = "https://" + "https://kritilabs.com"
+
 EMAIL = "dilipsinghrathore1967@gmail.com"
 PASSWORD = "nKmliKRqr4"
 JSON_FILE = "vehicle_data.json"
 
-def load_existing_data():
-    if os.path.exists(JSON_FILE):
-        try:
-            with open(JSON_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+HEADERS = {
+    "accept": "application/json, text/plain, */*",
+    "content-type": "application/json",
+    "origin": "https://vts.kritilabs.com",
+    "referer": "https://vts.kritilabs.com/",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+}
 
-def push_to_github():
-    """नए डेटा को सीधे मोबाइल ऐप (GitHub Pages) पर लाइव भेजता है"""
-    try:
-        subprocess.run(["git", "add", JSON_FILE], check=True)
-        subprocess.run(["git", "commit", "-m", "Live GPS update"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["git", "push", "origin", "main"], check=True)
-        print("🚀 मोबाइल ऐप (GitHub) पर लाइव अपडेट भेज दिया गया!")
-    except Exception as e:
-        print("⚠️ GitHub अपलोड में देरी:", e)
+def extract_token(obj):
+    """JSON रिस्पॉन्स में से JWT टोकन (eyJ...) ढूँढता है"""
+    if isinstance(obj, str) and obj.startswith("eyJ"):
+        return obj
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            res = extract_token(v)
+            if res:
+                return res
+    if isinstance(obj, list):
+        for item in obj:
+            res = extract_token(item)
+            if res:
+                return res
+    return None
 
-def select_100_entries(page):
-    try:
-        select_box = page.locator("select").first
-        if select_box.is_visible():
-            select_box.select_option("100")
-            page.wait_for_timeout(3000)
-            print("-> 100 एंट्रीज़ लोड की गईं!")
-    except Exception:
-        pass
+def find_records(obj):
+    """JSON रिस्पॉन्स में से गाड़ियों की लिस्ट ढूँढता है"""
+    if isinstance(obj, list) and len(obj) > 0 and isinstance(obj[0], dict):
+        if any(k in obj[0] for k in ["vehicleNumber", "coordinates", "latitude", "lat", "imeiNo"]):
+            return obj
+    if isinstance(obj, dict):
+        for v in obj.values():
+            res = find_records(v)
+            if res:
+                return res
+    return []
 
-def parse_dom_data(page):
-    raw_text = page.evaluate("() => document.body.innerText || document.body.textContent")
-    vehicles_data = load_existing_data()
-    
-    veh_pattern = re.compile(r'\b[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}\b')
-    coord_pattern = re.compile(r'(\d{2}\.\d+)\s*,\s*(\d{2}\.\d+)')
-    time_pattern = re.compile(r'\d{2}-\d{2}-\d{4}\s*\|\s*\d{2}:\d{2}')
+def run_api_sync():
+    print("1. Logging into KritiLabs API...")
+    login_payload = {
+        "username": EMAIL,
+        "password": PASSWORD,
+        "loginFrom": "VTSDMS"
+    }
+    resp = requests.post(LOGIN_URL, headers=HEADERS, json=login_payload, timeout=30)
+    resp.raise_for_status()
+    token = extract_token(resp.json())
 
-    clean_text = re.sub(r'\s+', ' ', raw_text)
-    matches = list(veh_pattern.finditer(clean_text))
-    new_points_added = 0
+    if not token:
+        raise Exception("Token not found in login response: " + str(resp.text)[:300])
 
-    for i in range(len(matches)):
-        veh_no = matches[i].group(0)
-        start_idx = matches[i].start()
-        end_idx = matches[i+1].start() if i + 1 < len(matches) else len(clean_text)
-        chunk = clean_text[start_idx:end_idx]
+    print("2. Token received! Fetching last 24 hours vehicle track...")
+    # पिछले 24 घंटे का समय (milliseconds में)
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist)
+    from_ms = int((now_ist - timedelta(hours=24)).timestamp() * 1000)
 
-        coord_match = coord_pattern.search(chunk)
-        time_matches = time_pattern.findall(chunk)
+    data_headers = HEADERS.copy()
+    data_headers["authorization"] = f"Bearer {token}"
 
-        if coord_match:
-            lat = float(coord_match.group(1))
-            lng = float(coord_match.group(2))
-            gps_time = time_matches[-1] if time_matches else "Unknown"
-            
-            packet = "Normal"
-            if "Ignition Off" in chunk:
-                packet = "Ignition Off"
-            elif "Ignition On" in chunk:
-                packet = "Ignition On"
+    data_payload = {
+        "fromDate": from_ms,
+        "toDate": None,
+        "vehicleNumber": None,
+        "groundSpeed": None,
+        "frameStatus": "",
+        "packetTypes": None,
+        "imeiNo": None,
+        "packetStatus": None,
+        "timeZone": "Asia/Calcutta",
+        "timeZoneOffset": "+05:30",
+        "pageSize": 500,
+        "pageNumber": 1
+    }
 
-            if veh_no not in vehicles_data:
-                vehicles_data[veh_no] = []
+    data_resp = requests.post(DATA_URL, headers=data_headers, json=data_payload, timeout=30)
+    data_resp.raise_for_status()
+    records = find_records(data_resp.json())
 
-            exists = any(p['time'] == gps_time and abs(p['lat'] - lat) < 0.00001 for p in vehicles_data[veh_no])
-            if not exists:
-                vehicles_data[veh_no].append({
-                    "lat": lat,
-                    "lng": lng,
-                    "time": gps_time,
-                    "packet": packet
-                })
-                new_points_added += 1
+    print(f"3. Fetched {len(records)} raw records from server.")
+    vehicles_data = {}
+
+    for rec in records:
+        veh_no = rec.get("vehicleNumber") or rec.get("vehicleNo") or "UNKNOWN"
+        coords = str(rec.get("coordinates") or "")
+        
+        lat, lng = None, None
+        if "," in coords:
+            parts = coords.split(",")
+            try:
+                lat, lng = float(parts[0].strip()), float(parts[1].strip())
+            except ValueError:
+                pass
+        elif rec.get("latitude") and rec.get("longitude"):
+            lat, lng = float(rec["latitude"]), float(rec["longitude"])
+
+        if lat is None or lng is None:
+            continue
+
+        # समय फॉर्मेट करना
+        raw_time = rec.get("gpsTime") or rec.get("createdOn") or ""
+        if isinstance(raw_time, (int, float)) and raw_time > 1000000000000:
+            dt = datetime.fromtimestamp(raw_time / 1000, tz=ist)
+            gps_time = dt.strftime("%d-%m-%Y | %H:%M")
+        else:
+            gps_time = str(raw_time)
+
+        packet = str(rec.get("packetType") or rec.get("frameStatus") or "Normal")
+
+        if veh_no not in vehicles_data:
+            vehicles_data[veh_no] = []
+
+        if not any(p['time'] == gps_time and abs(p['lat'] - lat) < 0.00001 for p in vehicles_data[veh_no]):
+            vehicles_data[veh_no].append({
+                "lat": lat,
+                "lng": lng,
+                "time": gps_time,
+                "packet": packet
+            })
 
     for veh in vehicles_data:
         vehicles_data[veh].sort(key=lambda x: x['time'], reverse=True)
-        vehicles_data[veh] = vehicles_data[veh][:1500]
 
-    return vehicles_data, new_points_added
-
-def run_auto_tracker():
-    with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(channel="chrome", headless=False)
-        except Exception:
-            browser = p.chromium.launch(headless=False)
-
-        context = browser.new_context(viewport={"width": 1366, "height": 768})
-        page = context.new_page()
-
-        print("1. पोर्टल खोल रहे हैं...")
-        page.goto(LOGIN_URL, wait_until="networkidle")
-        page.wait_for_timeout(2000)
-
-        print("2. ऑटो-लॉगिन कर रहे हैं...")
-        page.locator('input[type="email"], input[placeholder*="Email"]').first.fill(EMAIL)
-        page.locator('input[type="password"]').first.fill(PASSWORD)
-        page.locator('button:has-text("Sign In")').click()
-        page.wait_for_timeout(5000)
-
-        print("3. ट्रांजैक्शन पेज पर जा रहे हैं...")
-        page.goto(DATA_URL, wait_until="networkidle")
-        page.wait_for_timeout(4000)
-        select_100_entries(page)
-
-        while True:
-            try:
-                if "Sign In" in page.evaluate("() => document.body.innerText"):
-                    page.locator('input[type="email"], input[placeholder*="Email"]').first.fill(EMAIL)
-                    page.locator('input[type="password"]').first.fill(PASSWORD)
-                    page.locator('button:has-text("Sign In")').click()
-                    page.wait_for_timeout(5000)
-                    page.goto(DATA_URL, wait_until="networkidle")
-                    page.wait_for_timeout(4000)
-                    select_100_entries(page)
-
-                page.wait_for_function("() => /\\d{2}\\.\\d+\\s*,\\s*\\d{2}\\.\\d+/.test(document.body.innerText)", timeout=15000)
-                vehicles_data, added = parse_dom_data(page)
-
-                if vehicles_data:
-                    with open(JSON_FILE, "w", encoding="utf-8") as f:
-                        json.dump(vehicles_data, f, indent=4, ensure_ascii=False)
-                    
-                    summary = {k: len(v) for k, v in vehicles_data.items()}
-                    print(f"[{time.strftime('%H:%M:%S')}] ✅ डेटा अपडेट! नए: {added} | कुल: {summary}")
-                    push_to_github()
-
-            except Exception as e:
-                print(f"[{time.strftime('%H:%M:%S')}] ⚠️ अगले साइकिल में फिर कोशिश होगी...")
-
-            print("अगला अपडेट 2 मिनट बाद होगा...\n")
-            time.sleep(120)
-            page.goto(DATA_URL, wait_until="networkidle")
-            page.wait_for_timeout(4000)
-            select_100_entries(page)
+    if vehicles_data:
+        with open(JSON_FILE, "w", encoding="utf-8") as f:
+            json.dump(vehicles_data, f, indent=4, ensure_ascii=False)
+        print("SUCCESS! Saved vehicles:", {k: len(v) for k, v in vehicles_data.items()})
+    else:
+        print("Warning: No valid coordinates parsed.")
 
 if __name__ == "__main__":
-    run_auto_tracker()
+    run_api_sync()
